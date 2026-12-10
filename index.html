@@ -1,0 +1,314 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>ASCENSION</title><link rel="manifest" href="manifest.json"><meta name="theme-color" content="#090a0f"><link rel="icon" href="icon-192.png"><link rel="apple-touch-icon" href="icon-192.png">
+<style>
+:root{--bg:#090a0f;--s1:#12141b;--s2:#1a1d27;--ln:#252938;--tx:#e3e5ee;--mu:#868b9f;--blue:#3d4f9f;--violet:#6c4bb0;--bad:#b85566;color-scheme:dark}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--tx);font:15px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif;padding-bottom:76px}
+main{max-width:760px;margin:0 auto;padding:18px 14px}
+h1,h2,h3{margin:.2em 0 .5em;font-weight:600;letter-spacing:.01em}h2{font-size:1.35rem}h3{font-size:1.05rem}
+.card{background:linear-gradient(160deg,var(--s1),var(--s2));border:1px solid var(--ln);border-radius:12px;padding:14px;margin:0 0 12px}
+.grid{display:grid;gap:10px}.two{grid-template-columns:1fr 1fr}.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.sp{justify-content:space-between}
+label{display:grid;gap:4px;color:var(--mu);font-size:.85rem}
+input,select,textarea,button{font:inherit;color:var(--tx);background:#0e1016;border:1px solid var(--ln);border-radius:8px;padding:8px 10px;min-width:0}
+textarea{min-height:60px}input[type=checkbox]{width:auto}
+button{cursor:pointer}button:hover{border-color:var(--blue)}
+button.pri{background:linear-gradient(135deg,var(--blue),var(--violet));border:0;font-weight:600}
+button.dng{color:#e0909e}button:disabled{opacity:.4;cursor:not-allowed}
+:focus-visible{outline:2px solid var(--violet);outline-offset:2px}
+.mu{color:var(--mu)}.big{font-size:2rem;font-weight:700;line-height:1}
+.pill{display:inline-block;padding:1px 8px;border-radius:99px;border:1px solid var(--ln);font-size:.78rem;color:var(--mu)}
+.ok{color:#8fa4f0;border-color:var(--blue)}
+.wk{display:grid;grid-template-columns:repeat(7,1fr);gap:6px;text-align:center}
+.wk div{background:#0e1016;border:1px solid var(--ln);border-radius:8px;padding:6px 2px;font-size:.8rem}
+.wk .t{outline:1px solid var(--violet)}
+.dot{display:inline-block;width:9px;height:9px;border-radius:50%;margin:0 2px;background:#2a2e3f}
+.dot.a.on{background:var(--blue)}.dot.t.on{background:var(--violet)}
+.cal{display:grid;grid-template-columns:repeat(7,1fr);gap:4px}
+.cal button{padding:6px 0;text-align:center;min-height:50px}.cal .sel{border-color:var(--violet)}
+.set{display:grid;grid-template-columns:1fr 1fr 70px auto 36px;gap:6px;margin:6px 0;align-items:center}
+.chk{display:flex;flex-direction:row;align-items:center;gap:4px}
+nav{overflow-x:auto;position:fixed;bottom:0;left:0;right:0;background:#0c0d13ee;border-top:1px solid var(--ln);display:flex;justify-content:center;gap:2px;padding:6px}
+nav button{border:0;background:none;color:var(--mu);padding:8px 9px;font-size:.82rem}nav button.on{color:var(--tx);background:var(--s2)}
+#t{position:fixed;top:12px;left:50%;transform:translateX(-50%);background:var(--s2);border:1px solid var(--violet);padding:8px 14px;border-radius:8px;display:none;z-index:9}
+input[type=file]{max-width:100%}.card,.row>*{min-width:0}
+@media(max-width:480px){nav button{padding:8px 6px;font-size:.76rem}.two{grid-template-columns:1fr}.set{grid-template-columns:1fr 1fr 64px auto 32px}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+.th{width:46px;height:46px;object-fit:cover;border-radius:8px;border:1px solid var(--ln)}
+</style></head><body>
+<div id="t" role="status"></div><main id="app"></main>
+<nav><button data-v="dash">Dashboard</button><button data-v="act">Activity</button><button data-v="train">Training</button><button data-v="lib">Library</button><button data-v="hist">History</button><button data-v="set">Settings</button></nav>
+<script>
+const $=s=>document.querySelector(s),esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const uid=()=>crypto.randomUUID(),pad=n=>String(n).padStart(2,'0');
+const ymd=d=>`${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}`;
+const pd=s=>{const[y,m,d]=s.split('-').map(Number);return new Date(y,m-1,d)};
+const wk=s=>{const d=pd(s);d.setDate(d.getDate()-d.getDay());return ymd(d)};
+const nowT=()=>{const n=new Date();return`${pad(n.getHours())}:${pad(n.getMinutes())}`};
+const CATS=['Upper Body','Lower Body','Full Body'],ATTRS=['Strength','Muscular Endurance','Hypertrophy','Power','Cardiovascular Endurance','Mobility','Stability','Coordination'];
+const STORES=['activityTypes','activities','muscles','exercises','sessions','settings'];
+let db,data={},view='dash',editA=null,editEx=null,histEx=null,draft=null,cal={y:new Date().getFullYear(),m:new Date().getMonth(),sel:ymd(new Date())};
+
+/* ---------- storage ---------- */
+const open=()=>new Promise((ok,no)=>{const r=indexedDB.open('ascension',1);r.onupgradeneeded=()=>STORES.forEach(s=>r.result.createObjectStore(s,{keyPath:'id'}));r.onsuccess=()=>{db=r.result;ok()};r.onerror=()=>no(r.error)});
+const rq=r=>new Promise((ok,no)=>{r.onsuccess=()=>ok(r.result);r.onerror=()=>no(r.error)});
+const os=(s,m)=>db.transaction(s,m).objectStore(s);
+const load=async()=>{for(const s of STORES)data[s]=await rq(os(s,'readonly').getAll())};
+async function put(s,o){await rq(os(s,'readwrite').put(o));const i=data[s].findIndex(x=>x.id===o.id);i<0?data[s].push(o):data[s][i]=o}
+async function del(s,id){await rq(os(s,'readwrite').delete(id));data[s]=data[s].filter(x=>x.id!==id)}
+const cfg=()=>data.settings.find(x=>x.id==='main')||{id:'main',wu:'kg',du:'km',seeded:false};
+function toast(m){const t=$('#t');t.textContent=m;t.style.display='block';clearTimeout(toast.h);toast.h=setTimeout(()=>t.style.display='none',3200)}
+
+/* ---------- images (stored inside IndexedDB records as resized JPEG data URLs) ---------- */
+let pend;
+const pickImage=()=>new Promise(res=>{const i=document.createElement('input');i.type='file';i.accept='image/*';i.onchange=()=>{const f=i.files[0];if(!f)return res(null);const r=new FileReader();r.onload=()=>{const im=new Image();im.onload=()=>{const k=Math.min(1,800/Math.max(im.width,im.height)),c=document.createElement('canvas');c.width=Math.round(im.width*k);c.height=Math.round(im.height*k);c.getContext('2d').drawImage(im,0,0,c.width,c.height);res(c.toDataURL('image/jpeg',.82))};im.onerror=()=>{toast('That file is not a usable image.');res(null)};im.src=r.result};r.readAsDataURL(f)};i.click()});
+const thumb=u=>u?`<img class="th" src="${u}" alt="">`:'';
+/* ---------- calculations (pure) ---------- */
+function streaks(dates,today=ymd(new Date())){
+  const weeks={};dates.forEach(d=>{(weeks[wk(d)]??=new Set()).add(d)});
+  const cur=wk(today),keys=Object.keys(weeks).sort();
+  if(!keys.length)return{cur:0,best:0,thisWeek:0};
+  let w=keys[0],run=0,best=0;
+  while(w<=cur){
+    const ok=(weeks[w]?.size||0)>=2;
+    if(w===cur){if(ok)run++}else run=ok?run+1:0; // unfinished week never breaks a streak
+    best=Math.max(best,run);const d=pd(w);d.setDate(d.getDate()+7);w=ymd(d);
+  }
+  return{cur:run,best,thisWeek:weeks[cur]?.size||0};
+}
+const byDate=(a,b)=>(b.date+(b.time||'')).localeCompare(a.date+(a.time||''));
+const weekDays=()=>{const s=pd(wk(ymd(new Date())));return[...Array(7)].map((_,i)=>{const d=new Date(s);d.setDate(s.getDate()+i);return ymd(d)})};
+const setTxt=s=>s.bw?`${s.reps??'?'} reps (bodyweight)`:`${s.reps??'?'}×${s.weight??'?'} ${s.unit}`;
+function exHistory(id){
+  const rows=data.sessions.flatMap(s=>s.items.filter(i=>i.exId===id&&i.status==='done').map(i=>({s,i}))).sort((a,b)=>byDate(a.s,b.s));
+  let pr=null;rows.forEach(({s,i})=>i.sets.forEach(x=>{if(!x.bw&&x.weight!=null&&(!pr||x.weight>pr.w))pr={w:x.weight,u:x.unit,d:s.date}}));
+  return{rows,pr};
+}
+
+/* ---------- views ---------- */
+function vDash(){
+  const sa=streaks(data.activities.map(a=>a.date)),st=streaks(data.sessions.map(s=>s.date));
+  const days=weekDays(),A=new Set(data.activities.map(a=>a.date)),T=new Set(data.sessions.map(s=>s.date)),today=ymd(new Date());
+  const nm=['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
+  const rec=[...data.activities.map(a=>({...a,k:'Activity',t:`${a.typeName} · ${a.duration} min`})),...data.sessions.map(s=>({...s,k:'Training',t:`${s.category} · ${s.items.filter(i=>i.status==='done').length} exercises`}))].sort(byDate).slice(0,6);
+  const sc=(n,s)=>`<div class="card"><div class="mu">${n} streak</div><div class="big">${s.cur}<span class="mu" style="font-size:1rem"> wk</span></div><div class="mu">Longest ${s.best} · this week ${s.thisWeek}/2 days (week in progress)</div></div>`;
+  return`<h2>${new Date().toLocaleDateString(undefined,{weekday:'long',day:'numeric',month:'long',year:'numeric'})}</h2>
+  <div class="row" style="margin-bottom:12px"><button class="pri" data-go="act">Log Activity</button><button class="pri" data-go="train">Log Training</button></div>
+  <div class="grid two">${sc('Activity',sa)}${sc('Training',st)}</div>
+  <div class="card"><h3>This week (Sunday to Saturday)</h3><div class="wk">${days.map((d,i)=>`<div class="${d===today?'t':''}">${nm[i]}<br>A ${A.has(d)?'<b class="ok">✓</b>':'–'}<br>T ${T.has(d)?'<b class="ok">✓</b>':'–'}</div>`).join('')}</div>
+  <p class="mu" style="margin:8px 0 0">A week counts when it has records on at least two different days.</p></div>
+  <div class="card"><h3>Recent records</h3>${rec.length?rec.map(r=>`<div class="row sp"><span>${esc(r.t)}</span><span class="mu">${r.k} · ${r.date}</span></div>`).join(''):'<p class="mu">Nothing logged yet. Log your first activity or training session.</p>'}</div>`;
+}
+
+function vAct(){
+  const e=data.activities.find(x=>x.id===editA)||{};
+  const list=[...data.activities].sort(byDate);
+  return`<h2>${e.id?'Edit activity':'Log activity'}</h2>
+  ${data.activityTypes.length?'':'<p class="mu">Add an activity type in Settings first.</p>'}
+  <form data-form="act" class="card grid">
+  <div class="grid two"><label>Type<select id="a_type">${(e.id&&!data.activityTypes.some(t=>t.id===e.typeId)?[{id:e.typeId,name:e.typeName}]:[]).concat(data.activityTypes).map(t=>`<option value="${t.id}" ${t.id===e.typeId?'selected':''}>${esc(t.name)}</option>`).join('')}</select></label>
+  <label>Intensity<select id="a_int">${['Light','Moderate','High'].map(x=>`<option ${x===(e.intensity||'Moderate')?'selected':''}>${x}</option>`).join('')}</select></label>
+  <label>Date<input type="date" id="a_date" value="${e.date||ymd(new Date())}" required></label>
+  <label>Start time<input type="time" id="a_time" value="${e.time||nowT()}"></label>
+  <label>Duration (minutes, required)<input type="number" id="a_dur" min="1" value="${e.duration??''}" required></label>
+  <label>Distance (${cfg().du}, optional)<input type="number" id="a_dist" min="0" step="0.01" value="${e.distance??''}"></label>
+  <label>Pace (optional)<input id="a_pace" value="${esc(e.pace||'')}"></label></div>
+  <label>Notes<textarea id="a_notes">${esc(e.notes||'')}</textarea></label>
+  <label>Personal review<textarea id="a_rev">${esc(e.review||'')}</textarea></label>
+  <div class="row"><button class="pri" ${data.activityTypes.length||e.id?'':'disabled'}>${e.id?'Save changes':'Save activity'}</button>${e.id?'<button type="button" data-act="cancelA">Cancel</button>':''}</div></form>
+  <h3>All activities</h3>${list.length?list.map(a=>recA(a)).join(''):'<p class="mu">No activities yet.</p>'}`;
+}
+const recA=a=>`<div class="card"><div class="row sp"><b>${esc(a.typeName)}</b><span class="mu">${a.date} ${a.time||''}</span></div>
+<div class="mu">${a.duration} min${a.distance!=null?` · ${a.distance} ${cfg().du}`:''} · ${a.intensity}${a.pace?` · pace ${esc(a.pace)}`:''}</div>${a.notes?`<div>${esc(a.notes)}</div>`:''}${a.review?`<div class="mu">${esc(a.review)}</div>`:''}
+<div class="row" style="margin-top:6px"><button data-act="editA" data-id="${a.id}">Edit</button><button class="dng" data-act="delA" data-id="${a.id}">Delete</button></div></div>`;
+
+function mStatus(items){
+  const req=items.filter(i=>i.required);
+  if(!req.length)return'No required exercises';
+  const d=req.filter(i=>i.status==='done').length;return d===req.length?'Completed':`${d} of ${req.length} required done`;
+}
+function vTrain(){
+  if(!draft){
+    const n=c=>data.exercises.filter(x=>x.cats.includes(c)).length;
+    return`<h2>Start a training session</h2>${data.exercises.length?'':'<p class="mu">Your library is empty. Create muscle groups and exercises in Library, then assign them to a category.</p>'}
+    <div class="grid">${CATS.map(c=>`<button class="card row sp" data-act="start" data-c="${c}"><b>${c}</b><span class="mu">${n(c)} exercises</span></button>`).join('')}</div>`;
+  }
+  const groups={};draft.items.forEach((it,i)=>(groups[it.muscleName||'No muscle group']??=[]).push({it,i}));
+  const extra=data.exercises.filter(x=>!draft.items.some(i=>i.exId===x.id));
+  return`<h2>${draft.category}</h2>
+  <div class="card grid two"><label>Date<input type="date" class="dr" data-s="date" value="${draft.date}"></label><label>Start time<input type="time" class="dr" data-s="time" value="${draft.time}"></label>
+  <label>Total duration (min)<input type="number" class="dr" data-s="duration" min="0" value="${draft.duration}"></label>
+  <label>Difficulty (1–10)<input type="number" class="dr" data-s="difficulty" min="1" max="10" value="${draft.difficulty}"></label>
+  <label>Energy (1–10)<input type="number" class="dr" data-s="energy" min="1" max="10" value="${draft.energy}"></label></div>
+  ${Object.entries(groups).map(([m,L])=>`<div class="card"><div class="row sp"><h3>${esc(m)}</h3><span class="pill ${mStatus(L.map(x=>x.it))==='Completed'?'ok':''}">${mStatus(L.map(x=>x.it))}</span></div>
+  ${L.map(({it,i})=>`<div style="border-top:1px solid var(--ln);padding-top:8px;margin-top:8px"><div class="row sp"><b>${esc(it.name)}</b><span class="pill ${it.status==='done'?'ok':''}">${it.required?'Required':'Optional'} · ${it.status}</span></div>
+  ${it.sets.map((s,j)=>`<div class="set"><input class="dr" type="number" min="0" placeholder="Reps" value="${s.reps??''}" data-i="${i}" data-j="${j}" data-k="reps"><input class="dr" type="number" min="0" step="0.5" placeholder="Weight" value="${s.weight??''}" ${s.bw?'disabled':''} data-i="${i}" data-j="${j}" data-k="weight">
+  <select class="dr" data-i="${i}" data-j="${j}" data-k="unit"><option ${s.unit==='kg'?'selected':''}>kg</option><option ${s.unit==='lb'?'selected':''}>lb</option></select>
+  <label class="chk"><input type="checkbox" class="dr" ${s.bw?'checked':''} data-i="${i}" data-j="${j}" data-k="bw">BW</label><button type="button" data-act="rmset" data-i="${i}" data-j="${j}" aria-label="Remove set">×</button></div>`).join('')}
+  <textarea class="dr" placeholder="Exercise notes" data-i="${i}" data-k="note">${esc(it.note||'')}</textarea>
+  <div class="row"><button type="button" data-act="addset" data-i="${i}">Add set</button><button type="button" data-act="done" data-i="${i}">${it.status==='done'?'Mark pending':'Mark complete'}</button>
+  <button type="button" data-act="skip" data-i="${i}" ${it.required?'disabled title="Required exercises cannot be skipped"':''}>${it.status==='skipped'?'Unskip':'Skip'}</button><button type="button" class="dng" data-act="rmitem" data-i="${i}">Remove from session</button></div></div>`).join('')}</div>`).join('')||'<p class="mu">No exercises assigned to this category. Add one below or assign some in Library.</p>'}
+  ${extra.length?`<div class="card row"><select id="addEx">${extra.map(x=>`<option value="${x.id}">${esc(x.name)}</option>`).join('')}</select><button type="button" data-act="addEx">Add to this session only</button></div>`:''}
+  <div class="card"><label>Session notes<textarea class="dr" data-s="notes">${esc(draft.notes)}</textarea></label></div>
+  <div class="row"><button class="pri" data-act="saveS">${draft.edit?'Save changes':'Save session'}</button><button data-act="cancelS">Discard</button></div>`;
+}
+
+function vLib(){
+  const e=data.exercises.find(x=>x.id===editEx)||{secondary:[],cats:[],attrs:[]};
+  const H=histEx&&data.exercises.find(x=>x.id===histEx);const h=H&&exHistory(histEx);
+  return`<h2>Muscle groups</h2><div class="card">
+  <form data-form="mus" class="row"><input id="m_name" placeholder="Name" required><input id="m_desc" placeholder="Description (optional)"><button class="pri">Add</button></form>
+  ${data.muscles.map(m=>`<div class="row sp" style="margin-top:8px"><span class="row">${thumb(m.img)}<span><b>${esc(m.name)}</b> <span class="mu">${esc(m.desc||'')}</span></span></span><span class="row"><button data-act="imgM" data-id="${m.id}">${m.img?'Replace image':'Add image'}</button>${m.img?`<button data-act="rmimgM" data-id="${m.id}">Remove image</button>`:''}<button data-act="renM" data-id="${m.id}">Rename</button><button class="dng" data-act="delM" data-id="${m.id}">Delete</button></span></div>`).join('')||'<p class="mu">No muscle groups yet. You create them all.</p>'}</div>
+  <h2>${e.id?'Edit exercise':'New exercise'}</h2>
+  <form data-form="ex" class="card grid"><label>Name<input id="e_name" value="${esc(e.name||'')}" required></label><label>Description<textarea id="e_desc">${esc(e.desc||'')}</textarea></label>
+  <div class="row"><span id="e_prev" class="row">${thumb(pend!==undefined?pend:e.img)}</span><button type="button" data-act="pickE">Choose image</button><button type="button" data-act="rmE">Remove image</button></div>
+  <label>Primary muscle<select id="e_pri"><option value="">None</option>${data.muscles.map(m=>`<option value="${m.id}" ${m.id===e.primary?'selected':''}>${esc(m.name)}</option>`).join('')}</select></label>
+  <div><div class="mu">Secondary muscles</div><div class="row">${data.muscles.map(m=>`<label class="chk"><input type="checkbox" name="e_sec" value="${m.id}" ${e.secondary.includes(m.id)?'checked':''}>${esc(m.name)}</label>`).join('')||'<span class="mu">Create muscle groups first.</span>'}</div></div>
+  <div><div class="mu">Workout categories</div><div class="row">${CATS.map(c=>`<label class="chk"><input type="checkbox" name="e_cat" value="${c}" ${e.cats.includes(c)?'checked':''}>${c}</label>`).join('')}</div></div>
+  <label class="chk"><input type="checkbox" id="e_req" ${e.required?'checked':''}>Required in sessions</label>
+  <div><div class="mu">Attributes developed</div><div class="row">${ATTRS.map(a=>`<label class="chk"><input type="checkbox" name="e_attr" value="${a}" ${e.attrs.includes(a)?'checked':''}>${a}</label>`).join('')}</div></div>
+  <div class="row"><button class="pri">${e.id?'Save changes':'Add exercise'}</button>${e.id?'<button type="button" data-act="cancelE">Cancel</button>':''}</div></form>
+  <h2>Exercises</h2>${data.exercises.map(x=>`<div class="card"><div class="row sp"><span class="row">${thumb(x.img)}<b>${esc(x.name)}</b></span><span class="pill">${x.required?'Required':'Optional'}</span></div>
+  <div class="mu">${esc(data.muscles.find(m=>m.id===x.primary)?.name||'No primary muscle')} · ${x.cats.join(', ')||'Unassigned'}${x.attrs.length?' · '+x.attrs.join(', '):''}</div>
+  <div class="row" style="margin-top:6px"><button data-act="histE" data-id="${x.id}">History</button><button data-act="editE" data-id="${x.id}">Edit</button><button class="dng" data-act="delE" data-id="${x.id}">Delete</button></div></div>`).join('')||'<p class="mu">No exercises yet.</p>'}
+  ${H?`<div class="card"><div class="row sp"><h3>${esc(H.name)} history</h3><button data-act="closeH">Close</button></div>${h.pr?`<p>Personal record: <b>${h.pr.w} ${h.pr.u}</b> on ${h.pr.d}</p>`:'<p class="mu">No weighted sets recorded yet.</p>'}
+  ${h.rows.map(({s,i})=>`<div style="border-top:1px solid var(--ln);padding:6px 0"><b>${s.date}</b> <span class="mu">${s.category}</span><div>${i.sets.map(setTxt).join(' · ')||'No sets'}</div>${i.note?`<div class="mu">${esc(i.note)}</div>`:''}</div>`).join('')}</div>`:''}`;
+}
+
+function vHist(){
+  const A=new Set(data.activities.map(a=>a.date)),T=new Set(data.sessions.map(s=>s.date));
+  const first=new Date(cal.y,cal.m,1),n=new Date(cal.y,cal.m+1,0).getDate(),cells=[];
+  for(let i=0;i<first.getDay();i++)cells.push('<span></span>');
+  for(let d=1;d<=n;d++){const k=`${cal.y}-${pad(cal.m+1)}-${pad(d)}`;cells.push(`<button data-act="day" data-d="${k}" class="${k===cal.sel?'sel':''}">${d}<br><i class="dot a ${A.has(k)?'on':''}"></i><i class="dot t ${T.has(k)?'on':''}"></i></button>`)}
+  const acts=data.activities.filter(a=>a.date===cal.sel),ses=data.sessions.filter(s=>s.date===cal.sel);
+  return`<h2>History</h2><div class="card"><div class="row sp"><button data-act="prevM">‹</button><b>${first.toLocaleDateString(undefined,{month:'long',year:'numeric'})}</b><button data-act="nextM">›</button></div>
+  <div class="cal" style="margin-top:8px">${['S','M','T','W','T','F','S'].map(x=>`<span class="mu" style="text-align:center">${x}</span>`).join('')}${cells.join('')}</div>
+  <p class="mu" style="margin:8px 0 0"><i class="dot a on"></i>Activity <i class="dot t on"></i>Training</p></div>
+  <h3>${cal.sel}</h3>${acts.map(recA).join('')}
+  ${ses.map(s=>`<div class="card"><div class="row sp"><b>${s.category}</b><span class="mu">${s.time||''} · ${s.duration||0} min</span></div>
+  ${s.items.filter(i=>i.status==='done').map(i=>`<div><b>${esc(i.name)}</b> <span class="mu">${i.sets.map(setTxt).join(' · ')}</span>${i.note?`<div class="mu">${esc(i.note)}</div>`:''}</div>`).join('')}${s.notes?`<p class="mu">${esc(s.notes)}</p>`:''}
+  <div class="row"><button data-act="editS" data-id="${s.id}">Edit</button><button class="dng" data-act="delS" data-id="${s.id}">Delete</button></div></div>`).join('')}
+  ${acts.length||ses.length?'':'<p class="mu">No records on this day.</p>'}`;
+}
+
+function vSet(){
+  const c=cfg();
+  return`<h2>Settings</h2><div class="card grid two"><label>Weight unit<select data-set="wu"><option ${c.wu==='kg'?'selected':''}>kg</option><option ${c.wu==='lb'?'selected':''}>lb</option></select></label>
+  <label>Distance unit<select data-set="du"><option ${c.du==='km'?'selected':''}>km</option><option ${c.du==='mi'?'selected':''}>mi</option></select></label></div>
+  <div class="card"><h3>Activity types</h3><form data-form="type" class="row"><input id="t_name" placeholder="New type" required><button class="pri">Add</button></form>
+  ${data.activityTypes.map(t=>`<div class="row sp" style="margin-top:6px"><span>${esc(t.name)}</span><span class="row"><button data-act="renT" data-id="${t.id}">Rename</button><button class="dng" data-act="delT" data-id="${t.id}">Remove</button></span></div>`).join('')}</div>
+  <div class="card"><h3>Storage</h3><p class="mu" id="persist">Checking…</p></div>
+  <div class="card"><h3>Backup</h3><p class="mu">Everything stays on this device. Export a backup to move data to another device. Muscle and exercise images are included in the backup file.</p>
+  <div class="row"><button class="pri" data-act="export">Export backup</button><label class="row"><span>Import</span><input type="file" id="imp" accept="application/json"></label></div></div>
+  <div class="card"><h3>Reset</h3><button class="dng" data-act="wipe">Delete all data</button></div>`;
+}
+
+/* ---------- app wiring ---------- */
+const V={dash:vDash,act:vAct,train:vTrain,lib:vLib,hist:vHist,set:vSet};
+const saveDraft=()=>{try{draft?localStorage.setItem('asc_draft',JSON.stringify(draft)):localStorage.removeItem('asc_draft')}catch(e){}};
+function render(){saveDraft();if(view==='set')setTimeout(async()=>{const p=$('#persist');if(!p)return;const ok=await navigator.storage?.persisted?.();p.textContent=ok?'Protected: the browser will not clear your data automatically.':'Not protected yet. Install the app to your home screen and keep making backups.'});$('#app').innerHTML=V[view]();document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('on',b.dataset.v===view))}
+const go=v=>{view=v;render();scrollTo(0,0)};
+const newItem=x=>({exId:x.id,name:x.name,muscleId:x.primary,muscleName:data.muscles.find(m=>m.id===x.primary)?.name||'',required:x.required,status:'pending',note:'',sets:[{reps:'',weight:'',unit:cfg().wu,bw:false}]});
+
+document.addEventListener('click',async e=>{
+  const nv=e.target.closest('nav button');if(nv)return go(nv.dataset.v);
+  const g=e.target.closest('[data-go]');if(g)return go(g.dataset.go);
+  const b=e.target.closest('[data-act]');if(!b)return;
+  const{act,id}=b.dataset,i=+b.dataset.i,j=+b.dataset.j;
+  try{
+  if(act==='editA'){editA=id;go('act')}
+  else if(act==='cancelA'){editA=null;render()}
+  else if(act==='delA'){if(confirm('Delete this activity?')){await del('activities',id);render()}}
+  else if(act==='start'){const c=b.dataset.c;draft={id:uid(),category:c,date:ymd(new Date()),time:nowT(),duration:'',notes:'',difficulty:'',energy:'',items:data.exercises.filter(x=>x.cats.includes(c)).map(newItem)};render()}
+  else if(act==='addset'){draft.items[i].sets.push({reps:'',weight:'',unit:cfg().wu,bw:false});render()}
+  else if(act==='rmset'){draft.items[i].sets.splice(j,1);render()}
+  else if(act==='done'){const it=draft.items[i];it.status=it.status==='done'?'pending':'done';render()}
+  else if(act==='skip'){const it=draft.items[i];it.status=it.status==='skipped'?'pending':'skipped';render()}
+  else if(act==='rmitem'){draft.items.splice(i,1);render()}
+  else if(act==='addEx'){const x=data.exercises.find(x=>x.id===$('#addEx').value);if(x){draft.items.push(newItem(x));render()}}
+  else if(act==='cancelS'){if(confirm('Discard this session?')){draft=null;render()}}
+  else if(act==='saveS'){
+    if(!draft.date)return toast('Choose a date for the session.');
+    if(draft.items.some(it=>it.sets.some(s=>Number(s.reps)<0||Number(s.weight)<0)))return toast('Reps and weight cannot be negative.');
+    if(!draft.items.some(x=>x.status==='done'))return toast('Mark at least one exercise complete before saving.');
+    const nn=v=>v===''||v==null?null:Number(v);
+    const rec={id:draft.id,category:draft.category,date:draft.date,time:draft.time,duration:nn(draft.duration)||0,notes:draft.notes,difficulty:nn(draft.difficulty),energy:nn(draft.energy),created:draft.created||Date.now(),updated:Date.now(),
+      items:draft.items.map(it=>({...it,sets:it.sets.filter(s=>s.bw||s.reps!==''||s.weight!=='').map(s=>({reps:nn(s.reps),weight:s.bw?null:nn(s.weight),unit:s.unit,bw:s.bw}))}))};
+    await put('sessions',rec);draft=null;toast('Session saved');go('dash')}
+  else if(act==='editS'){const s=data.sessions.find(x=>x.id===id);draft=JSON.parse(JSON.stringify(s));draft.edit=true;draft.items.forEach(it=>it.sets.forEach(x=>{x.reps??='';x.weight??=''}));draft.duration=draft.duration||'';draft.difficulty??='';draft.energy??='';go('train')}
+  else if(act==='delS'){if(confirm('Delete this session?')){await del('sessions',id);render()}}
+  else if(act==='delM'){if(confirm('Delete this muscle group? Past sessions keep their recorded names.')){await del('muscles',id);for(const x of data.exercises){if(x.primary===id||x.secondary.includes(id)){await put('exercises',{...x,primary:x.primary===id?'':x.primary,secondary:x.secondary.filter(s=>s!==id)})}}render()}}
+  else if(act==='renM'){const m=data.muscles.find(x=>x.id===id),n=prompt('Muscle group name',m.name);if(n?.trim()&&!data.muscles.some(x=>x.id!==id&&x.name.toLowerCase()===n.trim().toLowerCase())){await put('muscles',{...m,name:n.trim()});render()}}
+  else if(act==='imgM'){const d=await pickImage();if(d){await put('muscles',{...data.muscles.find(x=>x.id===id),img:d});render()}}
+  else if(act==='rmimgM'){await put('muscles',{...data.muscles.find(x=>x.id===id),img:null});render()}
+  else if(act==='pickE'){const d=await pickImage();if(d){pend=d;$('#e_prev').innerHTML=thumb(d)}}
+  else if(act==='rmE'){pend=null;$('#e_prev').innerHTML=''}
+  else if(act==='editE'){pend=undefined;editEx=id;render();scrollTo(0,0)}
+  else if(act==='cancelE'){pend=undefined;editEx=null;render()}
+  else if(act==='delE'){if(confirm('Delete this exercise? Past sessions keep their records.')){await del('exercises',id);if(histEx===id)histEx=null;render()}}
+  else if(act==='histE'){histEx=id;render()}
+  else if(act==='closeH'){histEx=null;render()}
+  else if(act==='day'){cal.sel=b.dataset.d;render()}
+  else if(act==='prevM'||act==='nextM'){cal.m+=act==='nextM'?1:-1;if(cal.m<0){cal.m=11;cal.y--}if(cal.m>11){cal.m=0;cal.y++}render()}
+  else if(act==='renT'){const t=data.activityTypes.find(x=>x.id===id),n=prompt('Type name',t.name);if(n?.trim()){await put('activityTypes',{...t,name:n.trim()});render()}}
+  else if(act==='delT'){if(confirm('Remove this type? Existing records keep their type name.')){await del('activityTypes',id);render()}}
+  else if(act==='export'){const blob=new Blob([JSON.stringify({app:'ascension',version:1,exported:new Date().toISOString(),data},null,1)],{type:'application/json'});const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=`ascension-backup-${ymd(new Date())}.json`;a.click()}
+  else if(act==='wipe'){if(prompt('Type DELETE to erase all data on this device')==='DELETE'){for(const s of STORES){await rq(os(s,'readwrite').clear());data[s]=[]}await seed();toast('All data deleted');render()}}
+  }catch(err){console.error(err);toast('Something went wrong: '+err.message)}
+});
+
+document.addEventListener('input',e=>{
+  const t=e.target;if(!t.classList.contains('dr'))return;setTimeout(saveDraft);
+  const v=t.type==='checkbox'?t.checked:t.value;
+  if(t.dataset.s)draft[t.dataset.s]=v;
+  else if(t.dataset.j!==undefined)draft.items[+t.dataset.i].sets[+t.dataset.j][t.dataset.k]=v;
+  else draft.items[+t.dataset.i][t.dataset.k]=v;
+});
+document.addEventListener('change',async e=>{
+  const t=e.target;
+  if(t.classList.contains('dr')&&t.dataset.k==='bw')render();
+  if(t.dataset.set){await put('settings',{...cfg(),[t.dataset.set]:t.value});toast('Saved')}
+  if(t.id==='imp'&&t.files[0]){
+    try{
+      const o=JSON.parse(await t.files[0].text());
+      if(o.app!=='ascension'||o.version!==1||!STORES.every(s=>Array.isArray(o.data?.[s])))throw new Error('This file is not a valid ASCENSION backup.');
+      if(!STORES.every(s=>o.data[s].every(r=>r&&typeof r.id==='string')))throw new Error('Backup contains records without an id. Nothing was changed.');
+      if(!confirm('Replace ALL current data with this backup?'))return;
+      for(const s of STORES){await rq(os(s,'readwrite').clear());for(const r of o.data[s])await put(s,r)}
+      await load();toast('Backup restored');render();
+    }catch(err){toast('Import failed: '+err.message)}
+    t.value='';
+  }
+});
+
+document.addEventListener('submit',async e=>{
+  e.preventDefault();const f=e.target.dataset.form,q=s=>$(s),all=n=>[...document.querySelectorAll(`[name=${n}]:checked`)].map(x=>x.value);
+  try{
+  if(f==='act'){
+    const dur=Number(q('#a_dur').value);if(!(dur>0))return toast('Duration is required and must be above 0.');
+    const old=data.activities.find(x=>x.id===editA),t=data.activityTypes.find(x=>x.id===q('#a_type').value)||{id:old?.typeId,name:old?.typeName};
+    const dist=q('#a_dist').value;
+    await put('activities',{id:old?.id||uid(),typeId:t.id,typeName:t.name,date:q('#a_date').value,time:q('#a_time').value,duration:dur,distance:dist===''?null:Number(dist),intensity:q('#a_int').value,pace:q('#a_pace').value.trim(),notes:q('#a_notes').value.trim(),review:q('#a_rev').value.trim(),created:old?.created||Date.now(),updated:Date.now()});
+    editA=null;toast('Activity saved');render();
+  }else if(f==='mus'){
+    const mn=q('#m_name').value.trim();
+    if(!mn)return toast('Enter a muscle group name.');
+    if(data.muscles.some(m=>m.name.toLowerCase()===mn.toLowerCase()))return toast('A muscle group with that name already exists.');
+    await put('muscles',{id:uid(),name:mn,desc:q('#m_desc').value.trim(),created:Date.now()});render();
+  }else if(f==='ex'){
+    const old=data.exercises.find(x=>x.id===editEx),en=q('#e_name').value.trim();
+    if(!en)return toast('Enter an exercise name.');
+    if(data.exercises.some(x=>x.id!==old?.id&&x.name.toLowerCase()===en.toLowerCase()))return toast('An exercise with that name already exists.');
+    await put('exercises',{id:old?.id||uid(),name:en,desc:q('#e_desc').value.trim(),primary:q('#e_pri').value,secondary:all('e_sec').filter(x=>x!==q('#e_pri').value),cats:all('e_cat'),required:q('#e_req').checked,attrs:all('e_attr'),img:pend!==undefined?pend:(old?.img||null),created:old?.created||Date.now()});
+    pend=undefined;editEx=null;toast('Exercise saved');render();
+  }else if(f==='type'){const tn=q('#t_name').value.trim();if(!tn)return toast('Enter a type name.');await put('activityTypes',{id:uid(),name:tn});render()}
+  }catch(err){console.error(err);toast('Could not save: '+err.message)}
+});
+
+async function seed(){
+  if(cfg().seeded)return;
+  for(const n of['Walking','Jogging','Cycling'])await put('activityTypes',{id:uid(),name:n});
+  await put('settings',{...cfg(),seeded:true});
+}
+(async()=>{try{await open();await load();await seed();navigator.storage?.persist?.();try{draft=JSON.parse(localStorage.getItem('asc_draft'))}catch(e){draft=null}if(draft)view='train';render()}catch(e){$('#app').innerHTML='<div class="card">Storage could not start: '+esc(e.message)+'. Open this file in a regular (non-private) browser window.</div>'}})();
+if('serviceWorker' in navigator&&location.protocol.startsWith('http'))navigator.serviceWorker.register('sw.js').catch(e=>console.warn('SW',e));
+</script></body></html>
