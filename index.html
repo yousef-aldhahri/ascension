@@ -34,9 +34,15 @@ input[type=file]{max-width:100%}.card,.row>*{min-width:0}
 @media(max-width:480px){nav button{padding:8px 6px;font-size:.76rem}.two{grid-template-columns:1fr}.set{grid-template-columns:1fr 1fr 64px auto 32px}}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
 .th{width:46px;height:46px;object-fit:cover;border-radius:8px;border:1px solid var(--ln)}
+
+.bar{height:8px;background:#0e1016;border:1px solid var(--ln);border-radius:99px;overflow:hidden}.bar i{display:block;height:100%;background:linear-gradient(90deg,var(--blue),var(--violet))}
+.lvl{width:60px;height:60px;border-radius:50%;border:3px solid #4a5272;display:grid;place-items:center;font-weight:700;font-size:1.35rem;background:#0e1016;flex:none}.lvl.sm{width:42px;height:42px;font-size:1rem;border-width:2px}
+.ptabs{display:flex;gap:6px;overflow-x:auto;margin:0 0 12px;padding-bottom:4px}.ptabs button{flex:0 0 auto}.ptabs .on{border-color:var(--violet);background:var(--s2)}
+nav{justify-content:flex-start}nav button{flex:0 0 auto}nav button:first-child{margin-left:auto}nav button:last-child{margin-right:auto}
+@media(max-width:480px){nav button{padding:8px 5px;font-size:.72rem}}
 </style></head><body>
 <div id="t" role="status"></div><main id="app"></main>
-<nav><button data-v="dash">Dashboard</button><button data-v="act">Activity</button><button data-v="train">Training</button><button data-v="lib">Library</button><button data-v="hist">History</button><button data-v="set">Settings</button></nav>
+<nav><button data-v="dash">Dashboard</button><button data-v="prog">Progress</button><button data-v="act">Activity</button><button data-v="train">Training</button><button data-v="lib">Library</button><button data-v="hist">History</button><button data-v="set">Settings</button></nav>
 <script>
 const $=s=>document.querySelector(s),esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const uid=()=>crypto.randomUUID(),pad=n=>String(n).padStart(2,'0');
@@ -45,18 +51,24 @@ const pd=s=>{const[y,m,d]=s.split('-').map(Number);return new Date(y,m-1,d)};
 const wk=s=>{const d=pd(s);d.setDate(d.getDate()-d.getDay());return ymd(d)};
 const nowT=()=>{const n=new Date();return`${pad(n.getHours())}:${pad(n.getMinutes())}`};
 const CATS=['Upper Body','Lower Body','Full Body'],ATTRS=['Strength','Muscular Endurance','Hypertrophy','Power','Cardiovascular Endurance','Mobility','Stability','Coordination'];
-const STORES=['activityTypes','activities','muscles','exercises','sessions','settings'];
+const CORE=['activityTypes','activities','muscles','exercises','sessions','settings']; // original stores (database v1)
+const NEWSTORES=['xpLedger','chests','rewards','quests']; // added in database v2
+const STORES=CORE.concat(NEWSTORES);
 let db,data={},view='dash',editA=null,editEx=null,histEx=null,draft=null,cal={y:new Date().getFullYear(),m:new Date().getMonth(),sel:ymd(new Date())};
 
 /* ---------- storage ---------- */
-const open=()=>new Promise((ok,no)=>{const r=indexedDB.open('ascension',1);r.onupgradeneeded=()=>STORES.forEach(s=>r.result.createObjectStore(s,{keyPath:'id'}));r.onsuccess=()=>{db=r.result;ok()};r.onerror=()=>no(r.error)});
+const open=()=>new Promise((ok,no)=>{const r=indexedDB.open('ascension',2);
+  // additive migration: only creates stores that do not exist yet; never deletes or recreates anything
+  r.onupgradeneeded=()=>{const d=r.result;STORES.forEach(s=>{if(!d.objectStoreNames.contains(s))d.createObjectStore(s,{keyPath:'id'})})};
+  r.onsuccess=()=>{db=r.result;db.onversionchange=()=>{db.close();toast('ASCENSION was updated in another tab. Reload this page.',8000)};ok()};
+  r.onblocked=()=>toast('Close other ASCENSION tabs or windows to finish updating.',8000);r.onerror=()=>no(r.error)});
 const rq=r=>new Promise((ok,no)=>{r.onsuccess=()=>ok(r.result);r.onerror=()=>no(r.error)});
 const os=(s,m)=>db.transaction(s,m).objectStore(s);
 const load=async()=>{for(const s of STORES)data[s]=await rq(os(s,'readonly').getAll())};
 async function put(s,o){await rq(os(s,'readwrite').put(o));const i=data[s].findIndex(x=>x.id===o.id);i<0?data[s].push(o):data[s][i]=o}
 async function del(s,id){await rq(os(s,'readwrite').delete(id));data[s]=data[s].filter(x=>x.id!==id)}
 const cfg=()=>data.settings.find(x=>x.id==='main')||{id:'main',wu:'kg',du:'km',seeded:false};
-function toast(m){const t=$('#t');t.textContent=m;t.style.display='block';clearTimeout(toast.h);toast.h=setTimeout(()=>t.style.display='none',3200)}
+function toast(m,ms=3200){const t=$('#t');t.textContent=m;t.style.display='block';clearTimeout(toast.h);toast.h=setTimeout(()=>t.style.display='none',ms)}
 
 /* ---------- images (stored inside IndexedDB records as resized JPEG data URLs) ---------- */
 let pend;
@@ -84,6 +96,326 @@ function exHistory(id){
   return{rows,pr};
 }
 
+/* ---------- progression (gamification) ----------
+   All tunable numbers live in GCFG. XP is never stored as a counter: it is the sum of the xpLedger store,
+   and every ledger row is keyed by its source record, so the same source can never be paid twice. */
+const GCFG={
+  level:{base:100,step:25},                       // XP for level L -> L+1 = base + (L-1)*step
+  ranks:[[1,'Novice'],[5,'Initiate'],[10,'Adept'],[20,'Elite'],[30,'Ascendant'],[50,'Transcendent']],
+  rare:[5,10,20,30,50],                           // levels that also give a rare milestone chest
+  train:{req:5,opt:3,cap:40,bonus:10},
+  cardio:{base:5,perMin:5,perKm:1,capAct:35,capDay:50,maxMin:1440},
+  quest:{sessions:25,upper:10,lower:10,full:10,cardioCount:10,cardioMin:10,cardioDist:10},
+  targets:{sessions:4,upper:2,lower:2,full:0,cardioCount:2,cardioMin:90,cardioDist:0}, // 0 = quest switched off
+  personal:{maxXp:30,maxActive:5,defXp:10},
+  cardioNames:['walking','jogging','cycling'],
+  windowDays:28
+};
+const QDEF=[
+  {k:'sessions',t:'Training sessions',u:'sessions',h:'Any category counts, including Full Body.'},
+  {k:'upper',t:'Upper Body sessions',u:'sessions'},{k:'lower',t:'Lower Body sessions',u:'sessions'},
+  {k:'full',t:'Full Body sessions',u:'sessions'},
+  {k:'cardioCount',t:'Cardio activities',u:'activities'},{k:'cardioMin',t:'Cardio minutes',u:'min'},{k:'cardioDist',t:'Cardio distance (km)',u:'km'}];
+const CATALOG=[
+  ...[['consistent','Consistent'],['steady','Steady'],['showing','Showing Up'],['foundation','Foundation Builder'],['quiet','Quiet Progress'],['habit','Habit Builder']].map(([c,n])=>({c:'ti-'+c,k:'title',n,r:0})),
+  ...[['unbroken','Unbroken'],['path','Pathfinder'],['forged','Forged'],['apex','Apex Habit']].map(([c,n])=>({c:'ti-'+c,k:'title',n,r:1})),
+  ...[['spark','Spark','◆'],['anvil','Anvil','■'],['compass','Compass','✦'],['anchor','Anchor','●'],['ember','Ember','▲'],['lantern','Lantern','★']].map(([c,n,g])=>({c:'bd-'+c,k:'badge',n,g,r:0})),
+  ...[['summit','Summit','♛'],['keystone','Keystone','⬢'],['star','Northern Star','✹']].map(([c,n,g])=>({c:'bd-'+c,k:'badge',n,g,r:1})),
+  {c:'fr-slate',k:'frame',n:'Slate Frame',col:'#6a7392',r:0},{c:'fr-teal',k:'frame',n:'Teal Frame',col:'#3f8f8a',r:0},{c:'fr-ember',k:'frame',n:'Ember Frame',col:'#b0643d',r:0},{c:'fr-violet',k:'frame',n:'Violet Frame',col:'#8a6bd0',r:0},
+  {c:'fr-gold',k:'frame',n:'Gold Frame',col:'#c9a24a',r:1},{c:'fr-aurora',k:'frame',n:'Aurora Frame',col:'#5fd0b8',r:1},
+  {c:'th-forest',k:'theme',n:'Forest Theme',a:'#3d7f5a',b:'#4b8f6f',r:0},{c:'th-ember',k:'theme',n:'Ember Theme',a:'#9f5a3d',b:'#b04b6c',r:0},{c:'th-slate',k:'theme',n:'Slate Theme',a:'#4a5272',b:'#6a7392',r:0},
+  {c:'th-aurora',k:'theme',n:'Aurora Theme',a:'#2f8f9f',b:'#5a4bb0',r:1}];
+const KIND={title:'Title',badge:'Badge',frame:'Profile frame',theme:'Theme',personal:'Personal reward'};
+const catOf=c=>CATALOG.find(x=>x.c===c);
+
+/* pure calculations */
+const lvlCost=L=>GCFG.level.base+(L-1)*GCFG.level.step;
+function levelInfo(total){
+  total=Math.max(0,Math.floor(Number(total)||0));let L=1,rem=total;
+  while(rem>=lvlCost(L)){rem-=lvlCost(L);L++}
+  return{level:L,into:rem,need:lvlCost(L),total,pct:Math.round(rem/lvlCost(L)*100)};
+}
+const rankFor=L=>{let r=GCFG.ranks[0][1];for(const[l,n]of GCFG.ranks)if(L>=l)r=n;return r};
+const nextRank=L=>GCFG.ranks.find(([l])=>l>L)||null;
+function sessionXP(s){
+  const seen=new Map();                              // one entry per exercise: sets never create XP
+  (s.items||[]).forEach(it=>{const k=it.exId||it.name;const o=seen.get(k)||{req:false,done:false};o.req=o.req||!!it.required;o.done=o.done||it.status==='done';seen.set(k,o)});
+  let req=0,opt=0,reqAll=0,reqDone=0;
+  seen.forEach(o=>{if(o.req)reqAll++;if(!o.done)return;if(o.req){req++;reqDone++}else opt++});
+  const done=req+opt;if(!done)return{xp:0,ex:0,bonus:0,done:0};
+  const ex=Math.min(GCFG.train.cap,req*GCFG.train.req+opt*GCFG.train.opt),bonus=reqAll>0&&reqDone===reqAll?GCFG.train.bonus:0;
+  return{xp:ex+bonus,ex,bonus,done};
+}
+const toKm=(d,u)=>u==='mi'?d*1.609344:d;
+function cardioXP(a,unit){
+  const dur=Number(a.duration);
+  if(!Number.isFinite(dur)||dur<=0||dur>GCFG.cardio.maxMin)return{xp:0,valid:false};
+  let km=null;
+  if(a.distance!=null&&a.distance!==''){const d=Number(a.distance);if(Number.isFinite(d)&&d>=0)km=toKm(d,unit)}
+  const raw=GCFG.cardio.base+Math.floor(dur/GCFG.cardio.perMin)+(km==null?0:Math.floor(km)*GCFG.cardio.perKm);
+  return{xp:Math.min(GCFG.cardio.capAct,raw),raw,km,valid:true};
+}
+const safeWk=d=>typeof d==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(d)?wk(d):null;
+
+/* settings record 'gami' (inside the existing settings store; the original 'main' record is untouched) */
+const gset=()=>{const g=data.settings.find(x=>x.id==='gami')||{};return{...g,id:'gami',targets:{...GCFG.targets,...(g.targets||{})},cardio:g.cardio||{},equipped:g.equipped||{}}};
+function isCardio(a){
+  const f=gset().cardio;
+  if(a.typeId&&Object.prototype.hasOwnProperty.call(f,a.typeId))return!!f[a.typeId];
+  return GCFG.cardioNames.includes(String(a.typeName||'').trim().toLowerCase());
+}
+const totalXP=()=>data.xpLedger.reduce((n,r)=>n+(Number(r.xp)||0),0);
+
+/* storage helpers for the new stores */
+function bulk(s,puts,dels){return new Promise((ok,no)=>{
+  if(!puts.length&&!dels.length)return ok();
+  const tx=db.transaction(s,'readwrite'),st=tx.objectStore(s);puts.forEach(o=>st.put(o));dels.forEach(id=>st.delete(id));
+  tx.oncomplete=()=>{const ids=new Set(dels);data[s]=data[s].filter(x=>!ids.has(x.id));puts.forEach(o=>{const i=data[s].findIndex(x=>x.id===o.id);i<0?data[s].push(o):data[s][i]=o});ok()};
+  tx.onerror=tx.onabort=()=>no(tx.error||new Error('Storage transaction failed'));
+})}
+async function ensureGset(){
+  let g=data.settings.find(x=>x.id==='gami'),ch=!g;
+  g={...gset()};g.cardio={...g.cardio};
+  if(!('intro' in g)){g.intro=false}
+  for(const t of data.activityTypes)if(!(t.id in g.cardio)){g.cardio[t.id]=GCFG.cardioNames.includes(String(t.name).trim().toLowerCase());ch=true}
+  if(ch)await put('settings',g);
+}
+
+/* weekly quests */
+function weekStats(week){
+  const unit=cfg().du,S=data.sessions.filter(s=>safeWk(s.date)===week&&sessionXP(s).done>0);
+  const A=data.activities.filter(a=>safeWk(a.date)===week&&isCardio(a)&&cardioXP(a,unit).valid);
+  return{sessions:S.length,upper:S.filter(s=>s.category==='Upper Body').length,lower:S.filter(s=>s.category==='Lower Body').length,full:S.filter(s=>s.category==='Full Body').length,
+    cardioCount:A.length,cardioMin:A.reduce((n,a)=>n+Number(a.duration),0),cardioDist:Math.round(A.reduce((n,a)=>n+(cardioXP(a,unit).km||0),0)*100)/100};
+}
+async function evalWeek(){
+  const week=wk(ymd(new Date())),T=gset().targets,st=weekStats(week),inst=data.quests.find(q=>q.id==='w:'+week);
+  const base=inst||{id:'w:'+week,kind:'weekly',week,done:{},created:Date.now()},done={...base.done};let ch=!inst;
+  for(const d of QDEF){const tg=Number(T[d.k]);if(!(tg>0)||done[d.k])continue;if(st[d.k]>=tg){done[d.k]={xp:GCFG.quest[d.k],target:tg,at:Date.now(),date:ymd(new Date())};ch=true}}
+  const rec={...base,done,stats:st,targets:{...T}};
+  if(ch||JSON.stringify(base.stats)!==JSON.stringify(st)||JSON.stringify(base.targets)!==JSON.stringify(T))await put('quests',rec);
+}
+function curQuests(){
+  const week=wk(ymd(new Date())),T=gset().targets,st=weekStats(week),inst=data.quests.find(q=>q.id==='w:'+week);
+  return QDEF.filter(d=>Number(T[d.k])>0).map(d=>{const tg=Number(T[d.k]),pr=st[d.k];return{d,tg,pr,done:!!inst?.done?.[d.k]||pr>=tg,xp:GCFG.quest[d.k]}});
+}
+
+/* the ledger: expected rows are derived from the stored records, then synced into the xpLedger store */
+const actKey=a=>`${a.date}|${a.time||''}|${String(a.created||0).padStart(16,'0')}|${a.id}`;
+function expectedLedger(){
+  const E=new Map(),unit=cfg().du;
+  for(const s of data.sessions){const x=sessionXP(s);if(x.xp>0)E.set('session:'+s.id,{id:'session:'+s.id,type:'session',src:s.id,xp:x.xp,date:s.date,label:`${s.category} session · ${x.done} exercise${x.done>1?'s':''}${x.bonus?' + core bonus':''}`})}
+  const list=data.activities.filter(isCardio).map(a=>({a,c:cardioXP(a,unit)})).filter(o=>o.c.valid).sort((p,q)=>actKey(p.a).localeCompare(actKey(q.a))),used={};
+  for(const{a,c}of list){const u=used[a.date]||0,xp=Math.max(0,Math.min(c.xp,GCFG.cardio.capDay-u));used[a.date]=u+xp;
+    E.set('activity:'+a.id,{id:'activity:'+a.id,type:'activity',src:a.id,xp,date:a.date,label:`${a.typeName} · ${a.duration} min${c.km!=null?` · ${Math.round(c.km*100)/100} km`:''}${xp<c.xp?' (daily cardio cap)':''}`})}
+  for(const q of data.quests){
+    if(q.kind==='weekly')for(const[k,v]of Object.entries(q.done||{}))E.set(`quest:${q.week}:${k}`,{id:`quest:${q.week}:${k}`,type:'quest',src:q.id,xp:v.xp,date:v.date,label:`Weekly quest · ${QDEF.find(d=>d.k===k)?.t||k} (${v.target})`});
+    else if(q.kind==='personal'&&q.completedAt)E.set('pquest:'+q.id,{id:'pquest:'+q.id,type:'quest',src:q.id,xp:q.xp,date:ymd(new Date(q.completedAt)),label:`Personal quest · ${q.name}`});
+  }
+  return E;
+}
+async function ensureChests(total){
+  const L=levelInfo(total).level,puts=[],has=id=>data.chests.some(c=>c.id===id);
+  for(let l=2;l<=L;l++)if(!has('lvl-'+l))puts.push({id:'lvl-'+l,kind:'level',level:l,earned:Date.now(),opened:false,rewardId:null});
+  for(const l of GCFG.rare)if(l<=L&&!has('rare-'+l))puts.push({id:'rare-'+l,kind:'rare',level:l,earned:Date.now(),opened:false,rewardId:null});
+  await bulk('chests',puts,[]);
+}
+async function _sync(){
+  const before=totalXP();
+  await ensureGset();await evalWeek();
+  const E=expectedLedger(),cur=new Map(data.xpLedger.map(r=>[r.id,r])),puts=[],dels=[];
+  for(const[id,e]of E){const o=cur.get(id);if(!o||o.xp!==e.xp||o.label!==e.label||o.date!==e.date||o.type!==e.type||o.src!==e.src)puts.push({...e,created:o?.created||Date.now(),updated:Date.now()})}
+  for(const id of cur.keys())if(!E.has(id))dels.push(id);
+  await bulk('xpLedger',puts,dels);
+  const after=totalXP();await ensureChests(after);
+  return{before,after,delta:after-before,lvBefore:levelInfo(before).level,lvAfter:levelInfo(after).level};
+}
+let syncQ=Promise.resolve();
+function gsync(){const p=syncQ.then(_sync).catch(e=>{console.error('progress sync',e);toast('Progress update failed: '+e.message);return null});syncQ=p;return p}
+const xpMsg=r=>!r?'':r.lvAfter>r.lvBefore?` · +${r.delta} XP · Level ${r.lvAfter}! New chest`:r.delta>0?` · +${r.delta} XP`:r.delta<0?` · XP adjusted (${r.delta})`:'';
+function introNote(r){const g=gset();if(g.intro)return;put('settings',{...g,intro:true});if(r&&r.delta>0)toast(`Progression added. ${r.after} XP were counted from your existing records (Level ${r.lvAfter}).`,7000)}
+
+/* theme + chests */
+function applyTheme(){
+  const e=gset().equipped,r=e.theme&&data.rewards.find(x=>x.id===e.theme),c=r&&catOf(r.catId),s=document.documentElement.style;
+  if(c){s.setProperty('--blue',c.a);s.setProperty('--violet',c.b)}else{s.removeProperty('--blue');s.removeProperty('--violet')}
+}
+const frameCol=()=>{const e=gset().equipped,r=e.frame&&data.rewards.find(x=>x.id===e.frame);return(r&&catOf(r.catId)?.col)||'#4a5272'};
+const rnd=n=>{const a=new Uint32Array(1);crypto.getRandomValues(a);return a[0]%n};
+function reload(s){return rq(os(s,'readonly').getAll()).then(x=>{data[s]=x})}
+async function openChest(id){
+  const c=data.chests.find(x=>x.id===id);if(!c||c.opened)return null;
+  const own=new Set(data.rewards.map(r=>r.catId).filter(Boolean)),pool=CATALOG.filter(i=>i.r===(c.kind==='rare'?1:0)&&!own.has(i.c));
+  const now=Date.now();let rw;
+  if(pool.length){const i=pool[rnd(pool.length)];rw={id:'rw:'+c.id,kind:i.k,catId:i.c,name:i.n,rarity:i.r?'rare':'common',chestId:c.id,earned:now}}
+  else rw={id:'rw:'+c.id,kind:'badge',catId:'rec-'+c.id,name:`Level ${c.level} Recognition`,rarity:c.kind==='rare'?'rare':'common',chestId:c.id,earned:now};
+  let p=null;
+  if(c.kind==='rare'){const q=data.rewards.filter(r=>r.kind==='personal'&&r.status==='planned').sort((a,b)=>a.created-b.created)[0];if(q)p={...q,status:'unlocked',unlockedAt:now,chestId:c.id}}
+  await new Promise((ok,no)=>{const tx=db.transaction(['chests','rewards'],'readwrite');
+    tx.objectStore('chests').put({...c,opened:true,openedAt:now,rewardId:rw.id});tx.objectStore('rewards').put(rw);if(p)tx.objectStore('rewards').put(p);
+    tx.oncomplete=ok;tx.onerror=tx.onabort=()=>no(tx.error||new Error('Could not open chest'))});
+  await reload('chests');await reload('rewards');return{rw,personal:p};
+}
+
+/* development indicators: training exposure only, clearly not a measure of ability */
+function growthData(){
+  const W=GCFG.windowDays,sd=n=>{const x=new Date();x.setDate(x.getDate()-n);return ymd(x)},end=ymd(new Date()),c0=sd(W-1),p0=sd(2*W-1),p1=sd(W);
+  const win=d=>typeof d!=='string'?null:d>=c0&&d<=end?'c':d>=p0&&d<=p1?'p':null,A={},M={};
+  ATTRS.forEach(a=>A[a]={c:0,p:0});
+  data.sessions.forEach(s=>{const w=win(s.date);if(!w)return;
+    (s.items||[]).forEach(it=>{if(it.status!=='done')return;
+      (data.exercises.find(e=>e.id===it.exId)?.attrs||[]).forEach(a=>{if(A[a])A[a][w]++});
+      const mn=it.muscleName||'No muscle group';M[mn]??={c:0,p:0,last:''};M[mn][w]++;if(w==='c'&&s.date>M[mn].last)M[mn].last=s.date})});
+  const unit=cfg().du;
+  data.activities.forEach(a=>{const w=win(a.date);if(w&&isCardio(a)&&cardioXP(a,unit).valid)A['Cardiovascular Endurance'][w]++});
+  return{A,M};
+}
+
+/* views */
+const bar=p=>`<div class="bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${p}"><i style="width:${Math.max(0,Math.min(100,p))}%"></i></div>`;
+function progCard(){
+  const li=levelInfo(totalXP()),q=curQuests(),ready=data.chests.filter(c=>!c.opened).length;
+  return`<div class="card"><div class="row sp"><div class="row"><span class="lvl sm" style="border-color:${frameCol()}">${li.level}</span><div><b>${rankFor(li.level)}</b><div class="mu">Level ${li.level} · ${li.into}/${li.need} XP</div></div></div><button data-go="prog">Progress</button></div>
+  <div style="margin-top:8px">${bar(li.pct)}</div><div class="mu" style="margin-top:6px">Chests ready: ${ready} · Weekly quests: ${q.filter(x=>x.done).length}/${q.length}</div></div>`;
+}
+let ptab='ov',xpLim=30;
+const PTABS=[['ov','Overview'],['qu','Quests'],['rw','Rewards'],['xp','XP log'],['gr','Growth'],['tg','Targets']];
+function vProg(){
+  const body={ov:pOv,qu:pQu,rw:pRw,xp:pXp,gr:pGr,tg:pTg}[ptab]();
+  return`<h2>Progress</h2><div class="ptabs">${PTABS.map(([k,n])=>`<button data-act="ptab" data-t="${k}" class="${k===ptab?'on':''}">${n}</button>`).join('')}</div>${body}`;
+}
+function pOv(){
+  const li=levelInfo(totalXP()),nr=nextRank(li.level),e=gset().equipped,tr=e.title&&data.rewards.find(x=>x.id===e.title),ready=data.chests.filter(c=>!c.opened).length;
+  return`<div class="card"><div class="row"><span class="lvl" style="border-color:${frameCol()}">${li.level}</span><div><div class="big" style="font-size:1.5rem">${rankFor(li.level)}</div>${tr?`<span class="pill ok">${esc(tr.name)}</span>`:''}<div class="mu">Level ${li.level}</div></div></div>
+  <div style="margin:12px 0 6px">${bar(li.pct)}</div><div class="row sp"><span>${li.into} / ${li.need} XP</span><span class="mu">Total ${li.total} XP</span></div>
+  <p class="mu" style="margin:6px 0 0">${li.need-li.into} XP to Level ${li.level+1}${nr?` · next rank ${nr[1]} at Level ${nr[0]}`:''}</p></div>
+  <div class="card row sp"><span>Chests ready to open: <b>${ready}</b></span><button data-act="ptab" data-t="rw" ${ready?'class="pri"':''}>${ready?'Open':'View rewards'}</button></div>
+  <div class="card"><h3>Milestone chests</h3>${GCFG.rare.map(l=>{const got=data.chests.find(c=>c.id==='rare-'+l);return`<div class="row sp"><span>Level ${l} · ${rankFor(l)}</span><span class="pill ${got?'ok':''}">${got?(got.opened?'Opened':'Earned'):'Locked'}</span></div>`}).join('')}</div>
+  <p class="mu">XP, levels and ranks are game labels for consistency. They are not a measure of fitness, muscle growth or health. XP is never lost for rest or missed workouts.</p>`;
+}
+function pQu(){
+  const q=curQuests(),t=ymd(new Date()),pq=data.quests.filter(x=>x.kind==='personal'),act=pq.filter(x=>!x.completedAt&&x.deadline>=t),old=pq.filter(x=>x.completedAt||x.deadline<t);
+  const wh=data.quests.filter(x=>x.kind==='weekly'&&x.week!==wk(t)&&Object.keys(x.done||{}).length).sort((a,b)=>b.week.localeCompare(a.week)).slice(0,12);
+  return`<div class="card"><h3>This week's quests</h3><p class="mu" style="margin-top:0">Sunday to Saturday. Counted from your logged records, with no required weekdays and no penalties. Optional exercises are never needed.</p>
+  ${q.map(x=>`<div style="margin:10px 0"><div class="row sp"><span>${x.d.t}</span><span class="pill ${x.done?'ok':''}">${x.done?'Done ✓':'+'+x.xp+' XP'}</span></div>${bar(Math.round(Math.min(x.pr,x.tg)/x.tg*100))}<div class="mu">${Math.min(x.pr,x.tg)} / ${x.tg} ${x.d.u}${x.d.h?' · '+x.d.h:''}</div></div>`).join('')||'<p class="mu">All weekly quests are switched off. Set targets in the Targets tab.</p>'}</div>
+  <div class="card"><h3>Personal quests</h3><p class="mu" style="margin-top:0">Self-reported goals. You decide when you made progress.</p>
+  ${act.map(x=>`<div style="border-top:1px solid var(--ln);padding:8px 0"><div class="row sp"><b>${esc(x.name)}</b><span class="pill">+${x.xp} XP</span></div>${x.desc?`<div class="mu">${esc(x.desc)}</div>`:''}${bar(Math.round(x.progress/x.target*100))}
+  <div class="row sp" style="margin-top:6px"><span class="mu">${x.progress} / ${x.target} · until ${x.deadline}</span><span class="row"><button data-act="pqm" data-id="${x.id}" aria-label="Remove one">−</button><button class="pri" data-act="pqp" data-id="${x.id}">+1</button><button class="dng" data-act="pqdel" data-id="${x.id}">Delete</button></span></div></div>`).join('')||'<p class="mu">No active personal quests.</p>'}
+  <form data-form="pq" class="grid" style="border-top:1px solid var(--ln);padding-top:10px;margin-top:8px"><label>Name<input id="pq_name" maxlength="60" required></label><label>Description<input id="pq_desc" maxlength="140"></label>
+  <div class="grid two"><label>Target (times)<input type="number" id="pq_tg" min="1" max="100" value="3" required></label><label>Reward XP (0–${GCFG.personal.maxXp})<input type="number" id="pq_xp" min="0" max="${GCFG.personal.maxXp}" value="${GCFG.personal.defXp}" required></label></div>
+  <label>Deadline<input type="date" id="pq_dl" value="${weekDays()[6]}" min="${t}" required></label><button class="pri">Add personal quest</button></form></div>
+  <div class="card"><h3>Completed and past quests</h3>${wh.map(w=>`<div class="row sp"><span>Week of ${w.week}</span><span class="mu">${Object.keys(w.done).map(k=>QDEF.find(d=>d.k===k)?.t||k).join(', ')}</span></div>`).join('')}
+  ${old.sort((a,b)=>(b.completedAt||0)-(a.completedAt||0)).map(x=>`<div class="row sp"><span>${esc(x.name)}</span><span class="row"><span class="pill ${x.completedAt?'ok':''}">${x.completedAt?'Completed':'Ended'}</span>${x.completedAt?'':`<button class="dng" data-act="pqdel" data-id="${x.id}">Remove</button>`}</span></div>`).join('')}
+  ${wh.length||old.length?'':'<p class="mu">Nothing completed yet.</p>'}</div>`;
+}
+const rwLine=r=>{const c=catOf(r.catId),e=gset().equipped,on=e[r.kind]===r.id;
+  return`<div class="row sp" style="border-top:1px solid var(--ln);padding:8px 0"><span>${c?.g?c.g+' ':''}<b>${esc(r.name)}</b> <span class="pill ${r.rarity==='rare'?'ok':''}">${r.rarity==='rare'?'Rare ':''}${KIND[r.kind]}</span></span>${['title','frame','theme'].includes(r.kind)?`<button data-act="equip" data-id="${r.id}" class="${on?'pri':''}">${on?'Equipped':'Equip'}</button>`:''}</div>`};
+function pRw(){
+  const un=data.chests.filter(c=>!c.opened).sort((a,b)=>a.level-b.level),op=data.chests.filter(c=>c.opened).sort((a,b)=>b.openedAt-a.openedAt),pr=data.rewards.filter(r=>r.kind==='personal'),vr=data.rewards.filter(r=>r.kind!=='personal').sort((a,b)=>b.earned-a.earned);
+  return`<div class="card"><h3>Chests</h3>${un.map(c=>`<div class="row sp" style="margin:6px 0"><span>${c.kind==='rare'?'<b>Rare milestone chest</b>':'Level chest'} · Level ${c.level}</span><button class="pri" data-act="openChest" data-id="${c.id}">Open</button></div>`).join('')||'<p class="mu">No chests waiting. You get one for every new level, plus rare chests at levels 5, 10, 20, 30 and 50.</p>'}
+  <p class="mu" style="margin-bottom:0">Chests give cosmetic and symbolic rewards, never XP.${op.length?` Opened so far: ${op.length}.`:''}</p></div>
+  <div class="card"><h3>Your personal rewards</h3><p class="mu" style="margin-top:0">Real-life rewards you choose yourself (rest, a favourite activity, an outing). Optional, never a purchase you must make. A rare chest unlocks the oldest planned one.</p>
+  ${pr.map(r=>`<div style="border-top:1px solid var(--ln);padding:8px 0"><div class="row sp"><b>${esc(r.name)}</b><span class="pill ${r.status==='unlocked'?'ok':''}">${r.status}</span></div>${r.desc?`<div class="mu">${esc(r.desc)}</div>`:''}<div class="row" style="margin-top:6px">${r.status==='unlocked'?`<button data-act="prUse" data-id="${r.id}">Mark as enjoyed</button>`:''}<button class="dng" data-act="prDel" data-id="${r.id}">Delete</button></div></div>`).join('')}
+  <form data-form="pr" class="grid" style="border-top:1px solid var(--ln);padding-top:10px;margin-top:8px"><label>Reward<input id="pr_name" maxlength="60" required></label><label>Note (optional)<input id="pr_desc" maxlength="140"></label><button class="pri">Add personal reward</button></form></div>
+  <div class="card"><h3>Inventory</h3>${vr.map(rwLine).join('')||'<p class="mu">Open a chest to start your collection.</p>'}</div>`;
+}
+function pXp(){
+  const L=[...data.xpLedger].sort((a,b)=>(b.date||'').localeCompare(a.date||'')||(b.updated||0)-(a.updated||0));
+  return`<div class="card"><div class="row sp"><h3>XP history</h3><b>${totalXP()} XP</b></div><p class="mu" style="margin-top:0">Each row belongs to one record. Editing or deleting that record updates its XP.</p>
+  ${L.slice(0,xpLim).map(r=>`<div class="row sp" style="border-top:1px solid var(--ln);padding:6px 0"><span>${esc(r.label)}<div class="mu">${esc(r.date||'')}</div></span><b>+${r.xp}</b></div>`).join('')||'<p class="mu">No XP yet. Complete a training exercise or a cardio activity.</p>'}
+  ${L.length>xpLim?'<button data-act="moreXp">Show more</button>':''}</div>`;
+}
+function pGr(){
+  const{A,M}=growthData(),W=GCFG.windowDays;
+  const tr=(c,p)=>c===0&&p===0?'Needs more data: nothing recorded in the last '+2*W+' days.':p===0?'Recorded recently; no earlier period to compare yet.':c>p?`▲ More than the previous ${W} days (${p}).`:c<p?`▼ Fewer than the previous ${W} days (${p}).`:`► Same as the previous ${W} days.`;
+  const names=[...new Set([...data.muscles.map(m=>m.name),...Object.keys(M)])];
+  return`<div class="card"><h3>Training exposure</h3><p class="mu" style="margin-top:0">Counts of completed exercises tagged with each attribute in the last ${W} days. This shows what you trained, not how strong, fit or muscular you are.</p>
+  ${ATTRS.map(a=>`<div style="border-top:1px solid var(--ln);padding:6px 0"><div class="row sp"><b>${a}</b><span class="pill">${A[a].c} recorded</span></div><div class="mu">${tr(A[a].c,A[a].p)}</div></div>`).join('')}
+  <p class="mu" style="margin-bottom:0">Uses the attribute tags of exercises currently in your library. Cardiovascular Endurance also counts cardio activities.</p></div>
+  <div class="card"><h3>Muscle groups</h3>${names.map(n=>{const m=M[n]||{c:0,p:0,last:''};return`<div style="border-top:1px solid var(--ln);padding:6px 0"><div class="row sp"><b>${esc(n)}</b><span class="pill">${m.c} recorded</span></div><div class="mu">${m.last?'Last trained '+m.last+'. ':''}${tr(m.c,m.p)}</div></div>`}).join('')||'<p class="mu">No muscle groups yet.</p>'}</div>
+  <div class="card"><h3>Body measurements</h3><p class="mu" style="margin:0">Not tracked in ASCENSION, so nothing is shown. Game XP and body measurements are kept separate on purpose.</p></div>`;
+}
+function pTg(){
+  const T=gset().targets,c=GCFG;
+  return`<div class="card"><h3>Weekly targets</h3><p class="mu" style="margin-top:0">Set 0 to switch a quest off. Changes apply to the current week. Quests already completed stay completed.</p>
+  <form data-form="tg" class="grid">${QDEF.map(d=>`<label>${d.t}${d.h?' (counts all categories)':''}<input type="number" id="tg_${d.k}" min="0" max="${d.k==='cardioMin'?2000:d.k==='cardioDist'?500:14}" step="${d.k==='cardioDist'?0.5:1}" value="${T[d.k]}"></label>`).join('')}<button class="pri">Save targets</button></form></div>
+  <div class="card"><h3>Which activity types count as cardio</h3>${data.activityTypes.map(t=>`<label class="chk" style="padding:6px 0"><input type="checkbox" data-cardio="${t.id}" ${isCardio({typeId:t.id,typeName:t.name})?'checked':''}>${esc(t.name)}</label>`).join('')||'<p class="mu">No activity types yet.</p>'}</div>
+  <div class="card"><h3>How XP works</h3><div class="mu">Level ${'N'} to ${'N+1'} needs ${c.level.base} + (N−1)×${c.level.step} XP. Nothing is ever deducted.<br>
+  Training: ${c.train.req} XP per completed core exercise, ${c.train.opt} XP per completed optional exercise (max ${c.train.cap}), +${c.train.bonus} XP when every core exercise in the session is done. Sets never give XP.<br>
+  Cardio: ${c.cardio.base} XP + 1 per ${c.cardio.perMin} minutes + 1 per km (miles are converted). Max ${c.cardio.capAct} per activity and ${c.cardio.capDay} per day.<br>
+  Weekly quests: ${QDEF.map(d=>`${d.t} ${c.quest[d.k]}`).join(', ')}. Personal quests: up to ${c.personal.maxXp} XP, ${c.personal.maxActive} active at a time.</div></div>`;
+}
+
+/* actions and forms for the progression area */
+async function gamiAct(act,b){
+  const id=b.dataset.id;
+  if(act==='ptab'){ptab=b.dataset.t;render();scrollTo(0,0);return true}
+  if(act==='moreXp'){xpLim+=30;render();return true}
+  if(act==='openChest'){const r=await openChest(id);if(r)toast(r.personal?`${r.rw.name}, plus your personal reward: ${r.personal.name}`:`You received: ${r.rw.name}`,4500);render();return true}
+  if(act==='equip'){const r=data.rewards.find(x=>x.id===id);if(!r)return true;const g=gset(),e={...g.equipped};e[r.kind]=e[r.kind]===id?null:id;await put('settings',{...g,equipped:e});applyTheme();render();return true}
+  if(act==='pqp'||act==='pqm'){
+    const q=data.quests.find(x=>x.id===id);if(!q||q.completedAt)return true;
+    if(q.deadline<ymd(new Date())){toast('This quest has ended.');return true}
+    const p=Math.max(0,Math.min(q.target,(q.progress||0)+(act==='pqp'?1:-1))),n={...q,progress:p};if(p>=q.target)n.completedAt=Date.now();
+    await put('quests',n);const r=await gsync();toast(n.completedAt?'Quest completed'+xpMsg(r):'Progress saved');render();return true}
+  if(act==='pqdel'){const q=data.quests.find(x=>x.id===id);if(q&&!q.completedAt&&confirm('Delete this quest?')){await del('quests',id);render()}return true}
+  if(act==='prUse'){const r=data.rewards.find(x=>x.id===id);if(r){await put('rewards',{...r,status:'used',usedAt:Date.now()});render()}return true}
+  if(act==='prDel'){if(confirm('Delete this personal reward?')){await del('rewards',id);render()}return true}
+  if(act==='exportV1'){dl({app:'ascension',version:1,exported:new Date().toISOString(),data:Object.fromEntries(CORE.map(s=>[s,s==='settings'?data.settings.filter(x=>x.id!=='gami'):data[s]]))},`ascension-backup-v1-format-${ymd(new Date())}.json`);return true}
+  if(act==='export'){dl({app:'ascension',version:2,exported:new Date().toISOString(),data:Object.fromEntries(STORES.map(s=>[s,data[s]]))},`ascension-backup-${ymd(new Date())}.json`);return true}
+  return false;
+}
+function dl(obj,name){const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(obj,null,1)],{type:'application/json'}));a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),4000)}
+async function gamiSubmit(f,q){
+  if(f==='tg'){
+    const T={};
+    for(const d of QDEF){const v=Number(q('#tg_'+d.k).value);if(!Number.isFinite(v)||v<0)return toast('Targets must be 0 or more.'),true;T[d.k]=d.k==='cardioDist'?v:Math.floor(v)}
+    await put('settings',{...gset(),targets:T});const r=await gsync();toast('Targets saved'+xpMsg(r));render();return true}
+  if(f==='pq'){
+    const name=q('#pq_name').value.trim(),tg=Math.floor(Number(q('#pq_tg').value)),xp=Math.floor(Number(q('#pq_xp').value)),dl2=q('#pq_dl').value,t=ymd(new Date());
+    if(!name)return toast('Enter a quest name.'),true;if(!(tg>=1&&tg<=100))return toast('Target must be 1 to 100.'),true;
+    if(!(xp>=0&&xp<=GCFG.personal.maxXp))return toast(`Reward XP must be 0 to ${GCFG.personal.maxXp}.`),true;
+    if(!dl2||dl2<t)return toast('Choose a deadline of today or later.'),true;
+    if(data.quests.filter(x=>x.kind==='personal'&&!x.completedAt&&x.deadline>=t).length>=GCFG.personal.maxActive)return toast(`You can have ${GCFG.personal.maxActive} active personal quests at a time.`),true;
+    await put('quests',{id:'p:'+uid(),kind:'personal',name,desc:q('#pq_desc').value.trim(),target:tg,progress:0,xp,deadline:dl2,created:Date.now(),completedAt:null});toast('Quest added');render();return true}
+  if(f==='pr'){
+    const name=q('#pr_name').value.trim();if(!name)return toast('Enter a reward.'),true;
+    await put('rewards',{id:'pr:'+uid(),kind:'personal',name,desc:q('#pr_desc').value.trim(),status:'planned',created:Date.now()});toast('Reward added');render();return true}
+  return false;
+}
+
+/* backup validation and rollback-safe restore */
+function validateBackup(o){
+  if(!o||typeof o!=='object'||o.app!=='ascension')throw new Error('This file is not a valid ASCENSION backup. Nothing was changed.');
+  const v=o.version;
+  if(typeof v==='number'&&v>2)throw new Error('This backup was made by a newer version of ASCENSION. Update the app first. Nothing was changed.');
+  if(v!==1&&v!==2)throw new Error('This file is not a valid ASCENSION backup. Nothing was changed.');
+  const need=v===1?CORE:STORES;
+  if(!o.data||!need.every(s=>Array.isArray(o.data[s])))throw new Error('Backup is missing required data. Nothing was changed.');
+  for(const s of need){const seen=new Set();for(const r of o.data[s]){
+    if(!r||typeof r!=='object'||typeof r.id!=='string'||!r.id)throw new Error(`Backup contains a record without a valid id in "${s}". Nothing was changed.`);
+    if(seen.has(r.id))throw new Error(`Backup contains duplicate ids in "${s}". Nothing was changed.`);seen.add(r.id)}}
+  if(!o.data.sessions.every(r=>Array.isArray(r.items)))throw new Error('Backup contains a training session without exercises. Nothing was changed.');
+  if(!o.data.activities.every(r=>Number.isFinite(Number(r.duration))))throw new Error('Backup contains an activity with an invalid duration. Nothing was changed.');
+  if(v===2){
+    if(!o.data.xpLedger.every(r=>Number.isFinite(r.xp)&&r.xp>=0))throw new Error('Backup contains invalid XP history. Nothing was changed.');
+    if(!o.data.chests.every(r=>typeof r.opened==='boolean'))throw new Error('Backup contains an invalid chest record. Nothing was changed.');
+    if(!o.data.quests.every(r=>r.kind==='weekly'||r.kind==='personal'))throw new Error('Backup contains an invalid quest record. Nothing was changed.');
+  }
+  return v;
+}
+const importMsg=v=>v===1?'This is an older (version 1) backup. It contains no progression history.\n\nYour training and activity data will be replaced by the backup. Your current chests, rewards, personal quests and quest history will be KEPT, and XP will be recalculated from the restored records.\n\nContinue?':'Replace ALL current data, including progression history, with this backup?';
+function restoreBackup(o,v){
+  const stores=v===1?CORE:STORES,payload={};
+  for(const s of stores)payload[s]=o.data[s].slice();
+  if(v===1){const g=data.settings.find(x=>x.id==='gami');if(g&&!payload.settings.some(r=>r.id==='gami'))payload.settings.push(g)}
+  return new Promise((ok,no)=>{
+    const tx=db.transaction(stores,'readwrite');let bad=null;
+    tx.oncomplete=()=>ok();tx.onabort=()=>no(bad||tx.error||new Error('Restore failed and was rolled back. Nothing was changed.'));
+    try{for(const s of stores){const st=tx.objectStore(s);st.clear();payload[s].forEach(r=>st.put(r))}}catch(e){bad=e;try{tx.abort()}catch(_){}}
+  });
+}
+
 /* ---------- views ---------- */
 function vDash(){
   const sa=streaks(data.activities.map(a=>a.date)),st=streaks(data.sessions.map(s=>s.date));
@@ -93,6 +425,7 @@ function vDash(){
   const sc=(n,s)=>`<div class="card"><div class="mu">${n} streak</div><div class="big">${s.cur}<span class="mu" style="font-size:1rem"> wk</span></div><div class="mu">Longest ${s.best} · this week ${s.thisWeek}/2 days (week in progress)</div></div>`;
   return`<h2>${new Date().toLocaleDateString(undefined,{weekday:'long',day:'numeric',month:'long',year:'numeric'})}</h2>
   <div class="row" style="margin-bottom:12px"><button class="pri" data-go="act">Log Activity</button><button class="pri" data-go="train">Log Training</button></div>
+  ${progCard()}
   <div class="grid two">${sc('Activity',sa)}${sc('Training',st)}</div>
   <div class="card"><h3>This week (Sunday to Saturday)</h3><div class="wk">${days.map((d,i)=>`<div class="${d===today?'t':''}">${nm[i]}<br>A ${A.has(d)?'<b class="ok">✓</b>':'–'}<br>T ${T.has(d)?'<b class="ok">✓</b>':'–'}</div>`).join('')}</div>
   <p class="mu" style="margin:8px 0 0">A week counts when it has records on at least two different days.</p></div>
@@ -197,15 +530,15 @@ function vSet(){
   <div class="card"><h3>Activity types</h3><form data-form="type" class="row"><input id="t_name" placeholder="New type" required><button class="pri">Add</button></form>
   ${data.activityTypes.map(t=>`<div class="row sp" style="margin-top:6px"><span>${esc(t.name)}</span><span class="row"><button data-act="renT" data-id="${t.id}">Rename</button><button class="dng" data-act="delT" data-id="${t.id}">Remove</button></span></div>`).join('')}</div>
   <div class="card"><h3>Storage</h3><p class="mu" id="persist">Checking…</p></div>
-  <div class="card"><h3>Backup</h3><p class="mu">Everything stays on this device. Export a backup to move data to another device. Muscle and exercise images are included in the backup file.</p>
-  <div class="row"><button class="pri" data-act="export">Export backup</button><label class="row"><span>Import</span><input type="file" id="imp" accept="application/json"></label></div></div>
+  <div class="card"><h3>Backup</h3><p class="mu">Everything stays on this device. Export a backup to move data to another device. Muscle and exercise images and your progression history are included in the backup file. Older (version 1) backups can still be imported.</p>
+  <div class="row"><button class="pri" data-act="export">Export backup</button><button data-act="exportV1">Export v1-format backup (no progression)</button><label class="row"><span>Import</span><input type="file" id="imp" accept="application/json"></label></div></div>
   <div class="card"><h3>Reset</h3><button class="dng" data-act="wipe">Delete all data</button></div>`;
 }
 
 /* ---------- app wiring ---------- */
-const V={dash:vDash,act:vAct,train:vTrain,lib:vLib,hist:vHist,set:vSet};
+const V={dash:vDash,prog:vProg,act:vAct,train:vTrain,lib:vLib,hist:vHist,set:vSet};
 const saveDraft=()=>{try{draft?localStorage.setItem('asc_draft',JSON.stringify(draft)):localStorage.removeItem('asc_draft')}catch(e){}};
-function render(){saveDraft();if(view==='set')setTimeout(async()=>{const p=$('#persist');if(!p)return;const ok=await navigator.storage?.persisted?.();p.textContent=ok?'Protected: the browser will not clear your data automatically.':'Not protected yet. Install the app to your home screen and keep making backups.'});$('#app').innerHTML=V[view]();document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('on',b.dataset.v===view))}
+function render(){saveDraft();if(view==='set')setTimeout(async()=>{const p=$('#persist');if(!p)return;const ok=await navigator.storage?.persisted?.();p.textContent=ok?'Protected: the browser will not clear your data automatically.':'Not protected yet. Install the app to your home screen and keep making backups.'});$('#app').innerHTML=V[view]();document.querySelectorAll('nav button').forEach(b=>{b.classList.toggle('on',b.dataset.v===view);if(b.dataset.v===view)b.scrollIntoView?.({inline:'center',block:'nearest'})})}
 const go=v=>{view=v;render();scrollTo(0,0)};
 const newItem=x=>({exId:x.id,name:x.name,muscleId:x.primary,muscleName:data.muscles.find(m=>m.id===x.primary)?.name||'',required:x.required,status:'pending',note:'',sets:[{reps:'',weight:'',unit:cfg().wu,bw:false}]});
 
@@ -215,9 +548,10 @@ document.addEventListener('click',async e=>{
   const b=e.target.closest('[data-act]');if(!b)return;
   const{act,id}=b.dataset,i=+b.dataset.i,j=+b.dataset.j;
   try{
-  if(act==='editA'){editA=id;go('act')}
+  if(await gamiAct(act,b)){}
+  else if(act==='editA'){editA=id;go('act')}
   else if(act==='cancelA'){editA=null;render()}
-  else if(act==='delA'){if(confirm('Delete this activity?')){await del('activities',id);render()}}
+  else if(act==='delA'){if(confirm('Delete this activity?')){await del('activities',id);const r=await gsync();toast('Activity deleted'+xpMsg(r));render()}}
   else if(act==='start'){const c=b.dataset.c;draft={id:uid(),category:c,date:ymd(new Date()),time:nowT(),duration:'',notes:'',difficulty:'',energy:'',items:data.exercises.filter(x=>x.cats.includes(c)).map(newItem)};render()}
   else if(act==='addset'){draft.items[i].sets.push({reps:'',weight:'',unit:cfg().wu,bw:false});render()}
   else if(act==='rmset'){draft.items[i].sets.splice(j,1);render()}
@@ -233,9 +567,9 @@ document.addEventListener('click',async e=>{
     const nn=v=>v===''||v==null?null:Number(v);
     const rec={id:draft.id,category:draft.category,date:draft.date,time:draft.time,duration:nn(draft.duration)||0,notes:draft.notes,difficulty:nn(draft.difficulty),energy:nn(draft.energy),created:draft.created||Date.now(),updated:Date.now(),
       items:draft.items.map(it=>({...it,sets:it.sets.filter(s=>s.bw||s.reps!==''||s.weight!=='').map(s=>({reps:nn(s.reps),weight:s.bw?null:nn(s.weight),unit:s.unit,bw:s.bw}))}))};
-    await put('sessions',rec);draft=null;toast('Session saved');go('dash')}
+    await put('sessions',rec);draft=null;const r=await gsync();toast('Session saved'+xpMsg(r),4500);go('dash')}
   else if(act==='editS'){const s=data.sessions.find(x=>x.id===id);draft=JSON.parse(JSON.stringify(s));draft.edit=true;draft.items.forEach(it=>it.sets.forEach(x=>{x.reps??='';x.weight??=''}));draft.duration=draft.duration||'';draft.difficulty??='';draft.energy??='';go('train')}
-  else if(act==='delS'){if(confirm('Delete this session?')){await del('sessions',id);render()}}
+  else if(act==='delS'){if(confirm('Delete this session?')){await del('sessions',id);const r=await gsync();toast('Session deleted'+xpMsg(r));render()}}
   else if(act==='delM'){if(confirm('Delete this muscle group? Past sessions keep their recorded names.')){await del('muscles',id);for(const x of data.exercises){if(x.primary===id||x.secondary.includes(id)){await put('exercises',{...x,primary:x.primary===id?'':x.primary,secondary:x.secondary.filter(s=>s!==id)})}}render()}}
   else if(act==='renM'){const m=data.muscles.find(x=>x.id===id),n=prompt('Muscle group name',m.name);if(n?.trim()&&!data.muscles.some(x=>x.id!==id&&x.name.toLowerCase()===n.trim().toLowerCase())){await put('muscles',{...m,name:n.trim()});render()}}
   else if(act==='imgM'){const d=await pickImage();if(d){await put('muscles',{...data.muscles.find(x=>x.id===id),img:d});render()}}
@@ -251,8 +585,7 @@ document.addEventListener('click',async e=>{
   else if(act==='prevM'||act==='nextM'){cal.m+=act==='nextM'?1:-1;if(cal.m<0){cal.m=11;cal.y--}if(cal.m>11){cal.m=0;cal.y++}render()}
   else if(act==='renT'){const t=data.activityTypes.find(x=>x.id===id),n=prompt('Type name',t.name);if(n?.trim()){await put('activityTypes',{...t,name:n.trim()});render()}}
   else if(act==='delT'){if(confirm('Remove this type? Existing records keep their type name.')){await del('activityTypes',id);render()}}
-  else if(act==='export'){const blob=new Blob([JSON.stringify({app:'ascension',version:1,exported:new Date().toISOString(),data},null,1)],{type:'application/json'});const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=`ascension-backup-${ymd(new Date())}.json`;a.click()}
-  else if(act==='wipe'){if(prompt('Type DELETE to erase all data on this device')==='DELETE'){for(const s of STORES){await rq(os(s,'readwrite').clear());data[s]=[]}await seed();toast('All data deleted');render()}}
+  else if(act==='wipe'){if(prompt('Type DELETE to erase all data on this device')==='DELETE'){for(const s of STORES){await rq(os(s,'readwrite').clear());data[s]=[]}await seed();await gsync();applyTheme();toast('All data deleted');render()}}
   }catch(err){console.error(err);toast('Something went wrong: '+err.message)}
 });
 
@@ -266,29 +599,32 @@ document.addEventListener('input',e=>{
 document.addEventListener('change',async e=>{
   const t=e.target;
   if(t.classList.contains('dr')&&t.dataset.k==='bw')render();
-  if(t.dataset.set){await put('settings',{...cfg(),[t.dataset.set]:t.value});toast('Saved')}
+  if(t.dataset.set){await put('settings',{...cfg(),[t.dataset.set]:t.value});if(t.dataset.set==='du')await gsync();toast('Saved')}
+  if(t.dataset.cardio){await put('settings',{...gset(),cardio:{...gset().cardio,[t.dataset.cardio]:t.checked}});await gsync();toast('Saved');render()}
   if(t.id==='imp'&&t.files[0]){
     try{
       const o=JSON.parse(await t.files[0].text());
-      if(o.app!=='ascension'||o.version!==1||!STORES.every(s=>Array.isArray(o.data?.[s])))throw new Error('This file is not a valid ASCENSION backup.');
-      if(!STORES.every(s=>o.data[s].every(r=>r&&typeof r.id==='string')))throw new Error('Backup contains records without an id. Nothing was changed.');
-      if(!confirm('Replace ALL current data with this backup?'))return;
-      for(const s of STORES){await rq(os(s,'readwrite').clear());for(const r of o.data[s])await put(s,r)}
-      await load();toast('Backup restored');render();
-    }catch(err){toast('Import failed: '+err.message)}
-    t.value='';
+      const v=validateBackup(o);                 // validates everything before any data is touched
+      if(!confirm(importMsg(v)))return;
+      await restoreBackup(o,v);                  // single all-or-nothing transaction
+      await load();await gsync();applyTheme();render();
+      if(v===1)alert('Backup restored.\n\nThis was an older backup without progression history. Your existing chests, rewards, personal quests and quest history were kept, and XP was recalculated from the restored sessions and activities.');
+      else toast('Backup restored');
+    }catch(err){toast('Import failed: '+err.message,6000)}
+    finally{t.value=''}
   }
 });
 
 document.addEventListener('submit',async e=>{
   e.preventDefault();const f=e.target.dataset.form,q=s=>$(s),all=n=>[...document.querySelectorAll(`[name=${n}]:checked`)].map(x=>x.value);
   try{
-  if(f==='act'){
+  if(await gamiSubmit(f,q)){}
+  else if(f==='act'){
     const dur=Number(q('#a_dur').value);if(!(dur>0))return toast('Duration is required and must be above 0.');
     const old=data.activities.find(x=>x.id===editA),t=data.activityTypes.find(x=>x.id===q('#a_type').value)||{id:old?.typeId,name:old?.typeName};
     const dist=q('#a_dist').value;
     await put('activities',{id:old?.id||uid(),typeId:t.id,typeName:t.name,date:q('#a_date').value,time:q('#a_time').value,duration:dur,distance:dist===''?null:Number(dist),intensity:q('#a_int').value,pace:q('#a_pace').value.trim(),notes:q('#a_notes').value.trim(),review:q('#a_rev').value.trim(),created:old?.created||Date.now(),updated:Date.now()});
-    editA=null;toast('Activity saved');render();
+    editA=null;const r=await gsync();toast('Activity saved'+xpMsg(r),4500);render();
   }else if(f==='mus'){
     const mn=q('#m_name').value.trim();
     if(!mn)return toast('Enter a muscle group name.');
@@ -309,6 +645,6 @@ async function seed(){
   for(const n of['Walking','Jogging','Cycling'])await put('activityTypes',{id:uid(),name:n});
   await put('settings',{...cfg(),seeded:true});
 }
-(async()=>{try{await open();await load();await seed();navigator.storage?.persist?.();try{draft=JSON.parse(localStorage.getItem('asc_draft'))}catch(e){draft=null}if(draft)view='train';render()}catch(e){$('#app').innerHTML='<div class="card">Storage could not start: '+esc(e.message)+'. Open this file in a regular (non-private) browser window.</div>'}})();
-if('serviceWorker' in navigator&&location.protocol.startsWith('http'))navigator.serviceWorker.register('sw.js').catch(e=>console.warn('SW',e));
+(async()=>{try{await open();await load();await seed();const r0=await gsync();applyTheme();navigator.storage?.persist?.();try{draft=JSON.parse(localStorage.getItem('asc_draft'))}catch(e){draft=null}if(draft)view='train';render();introNote(r0)}catch(e){$('#app').innerHTML='<div class="card">Storage could not start: '+esc(e.message)+'. Open this file in a regular (non-private) browser window.</div>'}})();
+if('serviceWorker' in navigator&&location.protocol.startsWith('http')){const had=!!navigator.serviceWorker.controller;navigator.serviceWorker.register('sw.js').catch(e=>console.warn('SW',e));navigator.serviceWorker.addEventListener('controllerchange',()=>{if(had)toast('Update installed. Close and reopen the app to use the new version.',8000)})}
 </script></body></html>

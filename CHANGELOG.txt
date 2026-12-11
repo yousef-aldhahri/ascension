@@ -1,0 +1,28 @@
+ASCENSION - progression update
+
+Added
+- XP, levels (100 + (level-1)*25 XP per level), ranks (Novice, Initiate, Adept, Elite, Ascendant, Transcendent).
+- Training XP: 5 per completed core exercise, 3 per optional (max 40), +10 when all core exercises are done. Sets give no XP.
+- Cardio XP: 5 + 1 per 5 min + 1 per km (miles converted); max 35 per activity, 50 per day. Walking/Jogging/Cycling count by default;
+  any activity type can be marked cardio or not (Progress > Targets).
+- XP ledger (xpLedger): one row per source record; edits recalculate, deletes remove; XP never decreases from inactivity.
+- Level chests (one per level from 2) and rare milestone chests (levels 5, 10, 20, 30, 50), each awarded once.
+  Rewards: titles, badges, profile frames, themes (equippable), plus your own personal real-life rewards.
+- Adaptive weekly quests (sessions, Upper, Lower, Full Body, cardio count/minutes/distance) with adjustable targets (0 = off),
+  Sunday-Saturday weeks, no penalties; completed quests stay in history. Personal quests (max 30 XP, 5 active).
+- Progress tab (overview, quests, rewards, XP log, growth, targets) and a compact summary on the dashboard.
+- Growth tab: training-exposure counts per attribute and muscle group (last 28 days vs the previous 28), labelled as not a measure of ability.
+- Backup format v2, v1 import compatibility, validated all-or-nothing restore, v1-format export.
+
+Changed
+- IndexedDB version 1 -> 2 (additive). Service worker cache "ascension-v1" -> "ascension-v2", installs with fresh network copies.
+- Bottom navigation now has 7 tabs and scrolls on narrow screens.
+- "Delete all data" (existing, requires typing DELETE) now also clears the new stores.
+
+Unchanged
+- Existing screens, workout/activity logging flow, exercise library structure, images, manifest, icons.
+
+Design decisions to know about
+- Completed weekly/personal quests and earned chests are permanent: deleting records later does not take them back.
+- Quests count the current week only; back-dating a record into an earlier week does not complete that week's quests.
+- Changing the distance unit recalculates distance XP because stored distance numbers are interpreted in the chosen unit.

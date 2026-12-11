@@ -1,0 +1,26 @@
+TESTS ACTUALLY RUN (Chromium via Playwright, real IndexedDB, local http server). 131 checks, 131 passed, 0 failed.
+Not run: a real Android device or the real Android install flow (see "Not verified").
+
+A. Migration v1 -> v2 (synthetic v1 database created by the ORIGINAL app's schema, then opened by the new app on the same origin)
+ - DB version 1 -> 2; all 6 original stores remain; 4 new stores created
+ - activityTypes, activities, muscles, exercises, sessions: records byte-identical (ids, content, images)
+ - settings "main" unchanged, only "gami" added; exercise/muscle images intact; required flags and categories unchanged
+ - existing records backfilled exactly once; 3 more reloads grant nothing extra
+B. Formulas and rules: level curve and ranks at boundaries; training XP (core/optional/bonus/cap/duplicate/sets); cardio XP
+   (duration only, with distance, miles, caps, invalid duration/distance)
+C. Through the real UI: create exercises/muscle; create, edit (3 ways), delete a session; create, edit, delete activities;
+   daily cardio cap and its release on delete; custom cardio type toggle; mile/km switching; refresh does not re-award
+D. Levels and chests: level 5 gives chests 2,3,4,5 + rare 5, no duplicates after repeated syncs, kept after XP drops, no
+   duplicates when re-earned; opening normal and rare chests; personal reward unlocked by rare chest; persistence after reload; equip
+E. Quests: weekly completion once, Full Body counts toward total, target adjustment, no re-award, completion kept after delete,
+   reset in a simulated next week with history kept, personal quest creation/completion/no repeat/XP limit
+F. Backup: export v2 contents; restore v2 equals exported state; 7 kinds of invalid file rejected with no change; a failure injected
+   mid-restore rolls back everything; v1 import keeps progression data, warns the user and recalculates XP; Delete-all
+G. Mobile (360x740 touch emulation): 12 views without horizontal overflow, 7-tab nav reachable, touch target height, paginated long
+   XP list, chest opening by tap
+H. Service worker: old v1 cache replaced by v2 and the new page served; offline reload from cache; offline activity logging works;
+   Chromium installability check reports no errors; manifest and icons load
+
+Not verified: real Android hardware/Chrome install prompt, other browsers (Safari/Firefox), very large datasets, upgrade timing on a real
+GitHub Pages deployment. In the update test I triggered the browser's service worker update check explicitly; in real use the browser
+does it on navigation, so the new version usually appears on the second launch after you deploy.
